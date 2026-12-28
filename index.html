@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>IPO screener</title>
+<style>
+:root{--bg:#f7f9fb;--ink:#14263d;--mute:#5b6b7f;--line:#d5dee8;--field:#fff;--accent:#0b6e69;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#101b29;--ink:#e6edf5;--mute:#9aabbf;--line:#2c3d52;--field:#172537;--accent:#54c3bb;color-scheme:dark}}
+body{margin:0 auto;max-width:560px;padding:40px 16px;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+h1{margin:0;font-size:30px}p,small{color:var(--mute)}
+label{display:block;margin:18px 0 4px}
+input,button{font:inherit;width:100%;box-sizing:border-box;padding:10px;border-radius:4px;border:1px solid var(--line);background:var(--field);color:var(--ink)}
+button{margin-top:22px;background:var(--accent);border-color:var(--accent);color:var(--bg);font-weight:700;cursor:pointer}
+button:disabled{opacity:.4;cursor:default}
+#result{margin-top:32px;border-top:1px solid var(--line)}
+#verdict{font-size:30px;font-weight:700;margin:16px 0 0}
+.note{border:1px dashed var(--accent);padding:8px 12px;margin-top:16px}
+table{width:100%;border-collapse:collapse}td{padding:5px 0;border-bottom:1px solid var(--line)}td+td{text-align:right;padding-left:10px}
+summary{cursor:pointer;margin:18px 0 6px}
+</style>
+</head>
+<body>
+<h1>IPO screener</h1>
+<p>Upload the offer document and get an Apply, Watch or Avoid assessment.</p>
+
+<label for="file">RHP (PDF)</label><input type="file" id="file" accept="application/pdf">
+<label for="price">Upper price band in ₹ <small>(needed if the RHP leaves it blank)</small></label><input type="number" id="price" min="1">
+<button id="go" disabled>Analyse IPO</button>
+
+<section id="result" hidden aria-live="polite">
+  <div class="note">Sample result. The AI analysis isn’t connected yet, so this does not describe your file.</div>
+  <div id="verdict"></div><p id="score"></p>
+  <h3>Strongest areas</h3><table id="good"></table>
+  <h3>Weakest areas</h3><table id="weak"></table>
+  <details><summary>Full scorecard</summary><table id="all"></table></details>
+  <p>Subscription demand is assessed separately and isn’t connected yet. This is a screening aid, not investment advice.</p>
+</section>
+
+<script>
+/* ===== PLACEHOLDER: replace with a call to your backend, which calls the LLM.
+   Send the PDF and price; return this same shape. Amounts in ₹ crore, shares in crore.
+   years: 3 or 4 full years, oldest first. ttm: trailing 12 months, or null.
+   fresh: net fresh-issue proceeds. peers: at least 3, with CURRENT multiples from a market-data source.
+   Peer lev = net debt/EBITDA, cover = EBIT/interest; rev and pat = CAGR % over the same years as the company.
+   ratings: 0 to 5, judged from the document with evidence. ===== */
+async function analyse(file, price){
+  const y=(rev,pat,ebitda,dep,int,equity,debt,cash,ocf,rec,inv,pay)=>({rev,pat,ebitda,dep,int,equity,debt,cash,ocf,rec,inv,pay});
+  return {price:price||200, shares:10, fresh:300, financial:false, governanceConcern:false, valuationUnjustified:false, cashExplained:false,
+    years:[y(620,48,100,20,18,260,170,30,55,110,90,70), y(760,66,130,23,19,326,180,40,60,135,108,85), y(930,90,168,26,20,416,190,55,82,160,130,105)],
+    ttm:{pat:96,ebitda:178},
+    peers:[{pe:28,ev:16,margin:17,roe:21,roce:22,rev:16,pat:19,lev:1.1,cover:6},{pe:24,ev:14,margin:16,roe:19,roce:20,rev:14,pat:15,lev:0.8,cover:8},{pe:31,ev:18,margin:19,roe:23,roce:25,rev:19,pat:24,lev:1.4,cover:5}],
+    ratings:{biz:3,prom:4,aud:4,legal:3,use:4,ofs:3}};
+}
+
+/* ===== Scoring: fixed rules, no AI ===== */
+const atLeast=(v,t)=>(t.find(([x])=>v>=x)||[0,0])[1];
+const atMost=(v,t,last=0)=>(t.find(([x])=>v<=x)||[0,last])[1];
+
+function score(d){
+  const Y=d.years, n=Y.length, a=Y[n-1], b=Y[n-2], f=Y[0], rows=[];
+  const known=(...v)=>v.every(Number.isFinite);
+  const add=(name,weight,frac)=>rows.push({name,weight,pts:Number.isFinite(frac)?weight*frac:null});
+  const median=k=>{const s=d.peers.map(p=>p[k]).filter(v=>v>0).sort((x,z)=>x-z),m=s.length>>1;
+    return s.length<3?NaN:s.length%2?s[m]:(s[m-1]+s[m])/2};
+  const cagr=k=>!known(f[k],a[k])||f[k]<=0?NaN:a[k]>0?((a[k]/f[k])**(1/(n-1))-1)*100:-100;
+  const vsPeer=(x,k)=>{const m=median(k);return !known(x,m)?NaN:x<=0?0:atLeast(x/m,[[1.1,1],[.95,.8],[.8,.5],[0,.25]])};
+  // peers' own figures can be zero or negative here, so keep every number
+  const mid=k=>{const s=d.peers.map(p=>p[k]).filter(Number.isFinite).sort((x,z)=>x-z),m=s.length>>1;
+    return s.length<3?NaN:s.length%2?s[m]:(s[m-1]+s[m])/2};
+  const against=(x,m)=>!known(x,m)?NaN:x<=0?0:m<=0?1:atLeast(x/m,[[1.1,1],[.95,.8],[.8,.5],[0,.25]]);
+  const rated=k=>d.ratings[k]/5;
+
+  const rg=cagr('rev'), pg=cagr('pat');
+  add('Revenue growth',5,against(rg,mid('rev')));
+  add('Profit growth',5,against(pg,mid('pat')));
+  add('Business strength and customers',5,rated('biz'));
+  const margin=x=>x.ebitda/x.rev*100;
+  add('EBITDA margin and trend',5,Math.max(0,vsPeer(margin(a),'margin')-(margin(a)-margin(f)<-2?.2:0)));
+  const equity=(a.equity+b.equity)/2, capital=equity+(a.debt+b.debt)/2, ebit=a.ebitda-a.dep;
+  add('Return on equity',3,equity>0?vsPeer(a.pat/equity*100,'roe'):0);
+  add('Return on capital employed',7,capital>0?vsPeer(ebit/capital*100,'roce'):0);
+
+  const last3=Y.slice(-3), sum=k=>last3.reduce((s,x)=>s+x[k],0), ocf=sum('ocf'), pat=sum('pat');
+  add('Operating cash flow',8,!known(ocf,pat)?NaN:ocf<=0||pat<=0?0:atLeast(ocf/pat,[[1,1],[.8,.8],[.5,.5],[0,.25]]));
+  const nd=a.debt-a.cash;
+  const lm=mid('lev');
+  add('Debt against peers',5,!known(nd,a.ebitda)?NaN:nd<=0?1:a.ebitda<=0?0:!known(lm)?NaN:atMost(nd/a.ebitda-lm,[[0,1],[.5,.8],[1,.6],[2,.35]]));
+  // below 1.5x cover is weak in any industry
+  add('Interest cover against peers',3,!known(ebit,a.int)?NaN:a.int===0?(ebit>0?1:0):ebit/a.int<1.5?0:against(ebit/a.int,mid('cover')));
+  const days=x=>(x.rec+x.inv-x.pay)/x.rev*365, dd=days(a)-days(f);
+  add('Working capital',4,known(dd)?atMost(dd,[[0,1],[10,.7],[30,.4]],.1):NaN);
+
+  // Valuation: latest 12 months, and fresh-issue cash counted in enterprise value
+  const earn=d.ttm?.pat??a.pat, ebitda=d.ttm?.ebitda??a.ebitda;
+  const cap=d.price*d.shares, pe=cap/earn, ev=cap+nd-d.fresh;
+  const value=(x,base,k)=>{const m=median(k);return !known(cap,base,m,d.fresh)?NaN:base<=0?0:atMost(x/m,[[.8,1],[1,.8],[1.2,.5],[1.5,.25]])};
+  add('P/E against peers',12,value(pe,earn,'pe'));
+  add('EV/EBITDA against peers',8,value(ev/ebitda,ebitda,'ev'));
+  const g=Math.min(rg,pg); // the slower of the two, so a one-off profit jump counts less
+  add('Price against growth',5,!known(g,cap,earn)?NaN:earn<=0||g<=0?0:atMost(pe/g,[[1,1],[1.5,.7],[2,.4]],.1));
+
+  [['prom','Promoter credibility'],['aud','Auditor quality'],['legal','Legal, related parties, pledging'],['use','Use of IPO money'],['ofs','Offer for sale and dilution']]
+    .forEach(([k,name])=>add(name,5,rated(k)));
+
+  const total=rows.reduce((s,r)=>s+(r.pts??0),0), rejects=[];
+  if(d.governanceConcern)rejects.push('governance or reporting concern');
+  if(d.valuationUnjustified)rejects.push('unjustifiable valuation');
+  if(last3.filter(x=>x.ocf<0).length>=2&&!d.cashExplained)rejects.push('persistent negative cash flow');
+  const verdict=d.financial?'Banks and NBFCs aren’t supported yet'
+    :rejects.length?'Avoid'
+    :rows.some(r=>r.pts===null)?'Not enough data'
+    :total>=75?'Apply':total>=65?'Watch':'Avoid';
+  return {rows,total,rejects,verdict};
+}
+
+/* ===== Screen ===== */
+const $=id=>document.getElementById(id);
+const fill=(id,rows)=>$(id).innerHTML=rows.map(r=>`<tr><td>${r.name}</td><td>${r.pts===null?'missing':r.pts.toFixed(1)+' of '+r.weight}</td></tr>`).join('');
+$('file').onchange=()=>{$('go').disabled=!$('file').files.length;$('result').hidden=true};
+$('price').oninput=()=>$('result').hidden=true;
+$('go').onclick=async()=>{
+  $('go').disabled=true;$('go').textContent='Analysing…';
+  try{
+    const r=score(await analyse($('file').files[0],+$('price').value));
+    $('verdict').textContent=r.verdict;
+    $('score').textContent=r.rejects.length?'Rejected for: '+r.rejects.join(', '):`${r.total.toFixed(0)} out of 100`;
+    const ranked=r.rows.filter(x=>x.pts!==null).sort((x,z)=>z.pts/z.weight-x.pts/x.weight||z.weight-x.weight);
+    fill('good',ranked.slice(0,3));fill('weak',ranked.slice(-3).reverse());fill('all',r.rows);
+    $('result').hidden=false;
+  }catch(e){alert('The analysis failed. Try again.')}
+  $('go').disabled=false;$('go').textContent='Analyse IPO';
+};
+</script>
+</body>
+</html>
